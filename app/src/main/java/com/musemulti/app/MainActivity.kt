@@ -2,21 +2,27 @@ package com.musemulti.app
 
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -33,6 +39,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -128,7 +136,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(18), dp(16), dp(24))
         }
 
-        // Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -164,7 +171,6 @@ class MainActivity : AppCompatActivity() {
         header.addView(addBtn)
         container.addView(header)
 
-        // VPN Bar
         val vpnCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -193,14 +199,12 @@ class MainActivity : AppCompatActivity() {
         vpnCard.addView(vpnBtn)
         container.addView(vpnCard)
 
-        // Filter Pills
         filterBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(4), 0, dp(14))
         }
         container.addView(filterBar)
 
-        // Horizontal Swipeable Cards
         val hScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
@@ -211,7 +215,6 @@ class MainActivity : AppCompatActivity() {
         hScroll.addView(carouselContainer)
         container.addView(hScroll)
 
-        // Grid Header
         gridTitleText = TextView(this).apply {
             text = "SEMUA KARTU (${accounts.size})"
             textSize = 12f
@@ -221,7 +224,6 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(gridTitleText)
 
-        // 3-Column Grid
         accountGrid = GridLayout(this).apply {
             columnCount = 3
             layoutParams = LinearLayout.LayoutParams(
@@ -263,6 +265,74 @@ class MainActivity : AppCompatActivity() {
 
         scroll.addView(container)
         return scroll
+    }
+
+    inner class GalleryBridge {
+        @JavascriptInterface
+        fun saveBase64(dataUrl: String, fallbackMime: String) {
+            runOnUiThread { saveDataUrlToGallery(dataUrl, fallbackMime) }
+        }
+
+        @JavascriptInterface
+        fun onError(msg: String) {
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, "Gagal menyimpan ke Galeri", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun saveDataUrlToGallery(dataUrl: String, fallbackMime: String) {
+        try {
+            val parts = dataUrl.split(",", limit = 2)
+            if (parts.size < 2) return
+            val header = parts[0]
+            val mime = Regex("data:([^;]+);").find(header)?.groupValues?.get(1) ?: fallbackMime
+            val bytes = Base64.decode(parts[1], Base64.DEFAULT)
+
+            val isVideo = mime.startsWith("video/")
+            val ext = when {
+                mime.contains("png") -> "png"
+                mime.contains("webp") -> "webp"
+                mime.contains("mp4") -> "mp4"
+                mime.contains("webm") -> "webm"
+                isVideo -> "mp4"
+                else -> "jpg"
+            }
+            val fileName = "Muse_${System.currentTimeMillis()}.$ext"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val collection = if (isVideo) {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                val relPath = if (isVideo) {
+                    "${Environment.DIRECTORY_MOVIES}/MuseMulti"
+                } else {
+                    "${Environment.DIRECTORY_PICTURES}/MuseMulti"
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                }
+                val uri = contentResolver.insert(collection, values)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    Toast.makeText(this, "Tersimpan ke Galeri: $fileName", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val dirType = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                val dir = File(Environment.getExternalStoragePublicDirectory(dirType), "MuseMulti")
+                if (!dir.exists()) dir.mkdirs()
+                val file = File(dir, fileName)
+                FileOutputStream(file).use { it.write(bytes) }
+                MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf(mime), null)
+                Toast.makeText(this, "Tersimpan ke Galeri: $fileName", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Exception) {
+            Toast.makeText(this, "Gagal menyimpan file ke Galeri", Toast.LENGTH_SHORT).show()
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -321,6 +391,8 @@ class MainActivity : AppCompatActivity() {
             settings.mediaPlaybackRequiresUserGesture = false
             settings.userAgentString = settings.userAgentString.replace("; wv", "")
 
+            addJavascriptInterface(GalleryBridge(), "AndroidGallery")
+
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
@@ -336,23 +408,55 @@ class MainActivity : AppCompatActivity() {
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-                try {
-                    val fileName = URLUtil.guessFileName(url, contentDisposition, mimetype)
-                    val request = DownloadManager.Request(Uri.parse(url)).apply {
-                        setMimeType(mimetype)
-                        addRequestHeader("User-Agent", userAgent)
-                        val cookies = CookieManager.getInstance().getCookie(url)
-                        if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
-                        setTitle(fileName)
-                        setDescription("Menyimpan file...")
-                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                when {
+                    url.startsWith("data:") -> {
+                        saveDataUrlToGallery(url, mimetype ?: "image/png")
                     }
-                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                    dm.enqueue(request)
-                    Toast.makeText(this@MainActivity, "Mengunduh $fileName...", Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
-                    Toast.makeText(this@MainActivity, "Gagal mengunduh file", Toast.LENGTH_SHORT).show()
+                    url.startsWith("blob:") -> {
+                        val safeMime = mimetype ?: "image/png"
+                        val js = """
+                            (function() {
+                                fetch('$url')
+                                    .then(r => r.blob())
+                                    .then(blob => {
+                                        var reader = new FileReader();
+                                        reader.onloadend = function() {
+                                            AndroidGallery.saveBase64(reader.result, '$safeMime');
+                                        };
+                                        reader.readAsDataURL(blob);
+                                    })
+                                    .catch(err => AndroidGallery.onError(err.toString()));
+                            })();
+                        """.trimIndent()
+                        evaluateJavascript(js, null)
+                        Toast.makeText(this@MainActivity, "Menyimpan ke Galeri...", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> {
+                        try {
+                            val fileName = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                            val mime = mimetype ?: ""
+                            val targetDir = when {
+                                mime.startsWith("image/") -> Environment.DIRECTORY_PICTURES
+                                mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
+                                else -> Environment.DIRECTORY_DOWNLOADS
+                            }
+                            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                                setMimeType(mimetype)
+                                addRequestHeader("User-Agent", userAgent)
+                                val cookies = CookieManager.getInstance().getCookie(url)
+                                if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                                setTitle(fileName)
+                                setDescription("Menyimpan ke Galeri...")
+                                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                setDestinationInExternalPublicDir(targetDir, "MuseMulti/$fileName")
+                            }
+                            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                            dm.enqueue(request)
+                            Toast.makeText(this@MainActivity, "Menyimpan $fileName ke Galeri...", Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {
+                            Toast.makeText(this@MainActivity, "Gagal mengunduh file", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
         }
@@ -416,7 +520,6 @@ class MainActivity : AppCompatActivity() {
             Color.parseColor(if (isVpnActive()) "#16A34A" else "#6B7280")
         )
 
-        // Filter Pills
         filterBar.removeAllViews()
         val filters = listOf(
             "semua" to "Semua (${accounts.size})",
@@ -442,7 +545,6 @@ class MainActivity : AppCompatActivity() {
             filterBar.addView(pill)
         }
 
-        // Swipeable Cards
         carouselContainer.removeAllViews()
         accounts.forEachIndexed { idx, acc ->
             val colors = cardGradients[idx % cardGradients.size]
@@ -493,12 +595,10 @@ class MainActivity : AppCompatActivity() {
             topRow.addView(nameCol)
             card.addView(topRow)
 
-            // Spacer
             card.addView(View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
             })
 
-            // Bottom Row
             val bottomRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.BOTTOM
@@ -525,7 +625,6 @@ class MainActivity : AppCompatActivity() {
             carouselContainer.addView(card)
         }
 
-        // 3-Column Grid
         gridTitleText.text = "SEMUA KARTU (${accounts.size})  •  Tekan lama untuk edit"
         accountGrid.removeAllViews()
         accounts.forEachIndexed { idx, acc ->
