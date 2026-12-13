@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -39,8 +40,20 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class QuotaInfo(
+    var freeLeft: Int = 100,
+    var freeMax: Int = 100,
+    var extraLeft: Int = 0,
+    var extraMax: Int = 100,
+    var updatedAt: String = "Belum dicek"
+)
 
 class MainActivity : AppCompatActivity() {
 
@@ -60,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var carouselContainer: LinearLayout
     private lateinit var gridTitleText: TextView
     private lateinit var accountGrid: GridLayout
+    private lateinit var monitorSummaryText: TextView
     private lateinit var monitorListContainer: LinearLayout
 
     private val museUrl = "https://muse.ai/"
@@ -127,6 +141,63 @@ class MainActivity : AppCompatActivity() {
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
+    private fun getQuota(accountId: String): QuotaInfo {
+        val prefs = getSharedPreferences("muse_multi_quota", Context.MODE_PRIVATE)
+        val raw = prefs.getString("q_$accountId", null) ?: return QuotaInfo()
+        return try {
+            val obj = JSONObject(raw)
+            QuotaInfo(
+                freeLeft = obj.optInt("freeLeft", 100),
+                freeMax = obj.optInt("freeMax", 100).coerceAtLeast(1),
+                extraLeft = obj.optInt("extraLeft", 0),
+                extraMax = obj.optInt("extraMax", 100).coerceAtLeast(1),
+                updatedAt = obj.optString("updatedAt", "Belum dicek")
+            )
+        } catch (_: Exception) {
+            QuotaInfo()
+        }
+    }
+
+    private fun saveQuota(accountId: String, info: QuotaInfo) {
+        val prefs = getSharedPreferences("muse_multi_quota", Context.MODE_PRIVATE)
+        val obj = JSONObject().apply {
+            put("freeLeft", info.freeLeft)
+            put("freeMax", info.freeMax.coerceAtLeast(1))
+            put("extraLeft", info.extraLeft)
+            put("extraMax", info.extraMax.coerceAtLeast(1))
+            put("updatedAt", info.updatedAt)
+        }
+        prefs.edit().putString("q_$accountId", obj.toString()).apply()
+    }
+
+    private fun nowLabel(): String {
+        return SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date())
+    }
+
+    private fun buildProgressBar(value: Int, maxVal: Int, fillHex: String): LinearLayout {
+        val safeMax = maxVal.coerceAtLeast(1)
+        val pct = ((value.coerceIn(0, safeMax) * 100f) / safeMax).coerceIn(0f, 100f)
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 100f
+            background = roundedBg("#E5E7EB", 8)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10)
+            ).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(8)
+            }
+        }
+        if (pct > 0f) {
+            val fill = View(this).apply {
+                background = roundedBg(fillHex, 8)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, pct)
+            }
+            track.addView(fill)
+        }
+        return track
     }
 
     private fun buildHomeView(): ScrollView {
@@ -243,20 +314,56 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(20), dp(16), dp(24))
         }
 
-        val title = TextView(this).apply {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(this).apply {
             text = "Monitor"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#111827"))
-        }
-        val subtitle = TextView(this).apply {
+        })
+        titleCol.addView(TextView(this).apply {
             text = "PERFORMA & KUOTA SEMUA AKUN"
             textSize = 12f
             setTextColor(Color.parseColor("#6B7280"))
-            setPadding(0, dp(4), 0, dp(16))
+            setPadding(0, dp(2), 0, 0)
+        })
+        header.addView(titleCol)
+        container.addView(header)
+
+        // Summary Card
+        val summaryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = gradientBg(intArrayOf(Color.parseColor("#1E1B4B"), Color.parseColor("#4F46E5")), 18)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+                bottomMargin = dp(16)
+            }
         }
-        container.addView(title)
-        container.addView(subtitle)
+        summaryCard.addView(TextView(this).apply {
+            text = "RINGKASAN TOKEN"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#C7D2FE"))
+        })
+        monitorSummaryText = TextView(this).apply {
+            text = "0 Token Tersisa"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(4), 0, 0)
+        }
+        summaryCard.addView(monitorSummaryText)
+        container.addView(summaryCard)
 
         monitorListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -346,7 +453,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#1E1B4B"))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
         }
 
         val backHomeBtn = Button(this).apply {
@@ -365,8 +472,21 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(10), 0, dp(8), 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val tokenBtn = Button(this).apply {
+            text = "📊 Token"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundedBg("#059669", 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(6) }
+            setOnClickListener {
+                activeAccount?.let { promptEditQuota(it) }
+            }
         }
 
         val reloadBtn = Button(this).apply {
@@ -378,6 +498,7 @@ class MainActivity : AppCompatActivity() {
 
         topBar.addView(backHomeBtn)
         topBar.addView(webTitleText)
+        topBar.addView(tokenBtn)
         topBar.addView(reloadBtn)
         wrap.addView(topBar)
 
@@ -548,6 +669,7 @@ class MainActivity : AppCompatActivity() {
         carouselContainer.removeAllViews()
         accounts.forEachIndexed { idx, acc ->
             val colors = cardGradients[idx % cardGradients.size]
+            val q = getQuota(acc.id)
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = gradientBg(colors, 22)
@@ -604,7 +726,7 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.BOTTOM
             }
             val statusTv = TextView(this).apply {
-                text = acc.statusText
+                text = "Token: ${q.freeLeft + q.extraLeft} • ${q.updatedAt}"
                 textSize = 13f
                 setTextColor(Color.WHITE)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -629,6 +751,7 @@ class MainActivity : AppCompatActivity() {
         accountGrid.removeAllViews()
         accounts.forEachIndexed { idx, acc ->
             val colors = cardGradients[idx % cardGradients.size]
+            val q = getQuota(acc.id)
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -665,7 +788,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(8), 0, dp(2))
             }
             val subTv = TextView(this).apply {
-                text = "Buka"
+                text = "${q.freeLeft + q.extraLeft} token"
                 textSize = 11f
                 setTextColor(Color.parseColor("#6B7280"))
                 gravity = Gravity.CENTER
@@ -679,17 +802,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshMonitorList() {
         monitorListContainer.removeAllViews()
+        var totalFree = 0
+        var totalExtra = 0
+
         accounts.forEach { acc ->
+            val q = getQuota(acc.id)
+            totalFree += q.freeLeft
+            totalExtra += q.extraLeft
+
             val card = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = roundedBg("#FFFFFF", 16)
-                setPadding(dp(16), dp(14), dp(14), dp(14))
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg("#FFFFFF", 16, "#E5E7EB")
+                setPadding(dp(16), dp(14), dp(16), dp(14))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
+                ).apply { bottomMargin = dp(12) }
             }
 
+            // Top row: Name + buttons
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
             val info = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -701,35 +835,142 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor("#111827"))
             })
             info.addView(TextView(this).apply {
-                text = acc.statusText
-                textSize = 12f
+                text = "Update: ${q.updatedAt}"
+                textSize = 11f
                 setTextColor(Color.parseColor("#6B7280"))
             })
+
+            val editBtn = Button(this).apply {
+                text = "Edit"
+                isAllCaps = false
+                textSize = 12f
+                setTextColor(Color.parseColor("#374151"))
+                background = roundedBg("#F3F4F6", 10)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+                ).apply { rightMargin = dp(6) }
+                setOnClickListener { promptEditQuota(acc) }
+            }
 
             val checkBtn = Button(this).apply {
                 text = "Cek"
                 isAllCaps = false
+                textSize = 12f
                 setTextColor(Color.WHITE)
-                background = roundedBg("#4F46E5", 12)
-                setOnClickListener {
-                    acc.statusText = "Terakhir dicek baru saja"
-                    accountManager.saveAccounts(accounts)
-                    openAccount(acc)
-                }
+                background = roundedBg("#4F46E5", 10)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+                )
+                setOnClickListener { openAccount(acc) }
             }
 
-            card.addView(info)
-            card.addView(checkBtn)
+            topRow.addView(info)
+            topRow.addView(editBtn)
+            topRow.addView(checkBtn)
+            card.addView(topRow)
+
+            // Free Quota Row
+            val freeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(12), 0, 0)
+            }
+            freeRow.addView(TextView(this).apply {
+                text = "Kuota Gratis"
+                textSize = 12f
+                setTextColor(Color.parseColor("#374151"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            freeRow.addView(TextView(this).apply {
+                text = "${q.freeLeft} / ${q.freeMax}"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#4F46E5"))
+            })
+            card.addView(freeRow)
+            card.addView(buildProgressBar(q.freeLeft, q.freeMax, "#4F46E5"))
+
+            // Extra Quota Row
+            val extraRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(2), 0, 0)
+            }
+            extraRow.addView(TextView(this).apply {
+                text = "Kuota Tambahan"
+                textSize = 12f
+                setTextColor(Color.parseColor("#374151"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            extraRow.addView(TextView(this).apply {
+                text = "${q.extraLeft} / ${q.extraMax}"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#059669"))
+            })
+            card.addView(extraRow)
+            card.addView(buildProgressBar(q.extraLeft, q.extraMax, "#059669"))
+
             monitorListContainer.addView(card)
         }
+
+        monitorSummaryText.text = "${totalFree + totalExtra} Token Tersisa  (${accounts.size} Akun)"
+    }
+
+    private fun promptEditQuota(acc: MuseAccount) {
+        val q = getQuota(acc.id)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+
+        fun makeInput(label: String, initial: Int): EditText {
+            layout.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(Color.parseColor("#4B5563"))
+                setPadding(0, dp(6), 0, dp(2))
+            })
+            return EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(initial.toString())
+                layout.addView(this)
+            }
+        }
+
+        val inFreeLeft = makeInput("Sisa Kuota Gratis", q.freeLeft)
+        val inFreeMax = makeInput("Maksimal Kuota Gratis", q.freeMax)
+        val inExtraLeft = makeInput("Sisa Kuota Tambahan", q.extraLeft)
+        val inExtraMax = makeInput("Maksimal Kuota Tambahan", q.extraMax)
+
+        AlertDialog.Builder(this)
+            .setTitle("Update Token • ${acc.name}")
+            .setView(layout)
+            .setPositiveButton("Simpan") { _, _ ->
+                val updated = QuotaInfo(
+                    freeLeft = inFreeLeft.text.toString().toIntOrNull() ?: q.freeLeft,
+                    freeMax = (inFreeMax.text.toString().toIntOrNull() ?: q.freeMax).coerceAtLeast(1),
+                    extraLeft = inExtraLeft.text.toString().toIntOrNull() ?: q.extraLeft,
+                    extraMax = (inExtraMax.text.toString().toIntOrNull() ?: q.extraMax).coerceAtLeast(1),
+                    updatedAt = nowLabel()
+                )
+                saveQuota(acc.id, updated)
+                if (monitorView.visibility == View.VISIBLE) refreshMonitorList()
+                if (homeView.visibility == View.VISIBLE) refreshHomeList()
+                Toast.makeText(this, "Kuota ${acc.name} disimpan", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun showAccountOptions(acc: MuseAccount) {
-        val options = arrayOf("Ganti Nama Akun", "Hapus Akun")
+        val options = arrayOf("Update Token", "Ganti Nama Akun", "Hapus Akun")
         AlertDialog.Builder(this)
             .setTitle(acc.name)
             .setItems(options) { _, which ->
-                if (which == 0) promptRenameAccount(acc) else confirmDeleteAccount(acc)
+                when (which) {
+                    0 -> promptEditQuota(acc)
+                    1 -> promptRenameAccount(acc)
+                    2 -> confirmDeleteAccount(acc)
+                }
             }
             .show()
     }
@@ -797,6 +1038,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (homeView.visibility == View.VISIBLE) refreshHomeList()
+        if (monitorView.visibility == View.VISIBLE) refreshMonitorList()
     }
 
     override fun onBackPressed() {
