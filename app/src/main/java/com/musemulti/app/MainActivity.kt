@@ -25,6 +25,8 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -37,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accountManager: AccountManager
     private var accounts = mutableListOf<MuseAccount>()
     private var activeAccount: MuseAccount? = null
+    private var selectedFilter = "semua"
 
     private lateinit var homeView: ScrollView
     private lateinit var monitorView: ScrollView
@@ -44,10 +47,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var webTitleText: TextView
     private lateinit var vpnStatusText: TextView
-    private lateinit var homeListContainer: LinearLayout
+    private lateinit var accountCountSubtitle: TextView
+    private lateinit var filterBar: LinearLayout
+    private lateinit var carouselContainer: LinearLayout
+    private lateinit var gridTitleText: TextView
+    private lateinit var accountGrid: GridLayout
     private lateinit var monitorListContainer: LinearLayout
 
     private val museUrl = "https://muse.ai/"
+    private val cardGradients = listOf(
+        intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#4F46E5")),
+        intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#06B6D4")),
+        intArrayOf(Color.parseColor("#DB2777"), Color.parseColor("#9333EA")),
+        intArrayOf(Color.parseColor("#059669"), Color.parseColor("#0D9488")),
+        intArrayOf(Color.parseColor("#EA580C"), Color.parseColor("#E11D48"))
+    )
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,7 +75,6 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#F5F7FB"))
         }
 
-        // Content Frame
         val contentFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -85,9 +98,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun roundedBg(colorHex: String, radiusDp: Int = 16): GradientDrawable {
+    private fun roundedBg(colorHex: String, radiusDp: Int = 16, strokeColorHex: String? = null): GradientDrawable {
         return GradientDrawable().apply {
             setColor(Color.parseColor(colorHex))
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeColorHex != null) {
+                setStroke(dp(1), Color.parseColor(strokeColorHex))
+            }
+        }
+    }
+
+    private fun gradientBg(colors: IntArray, radiusDp: Int = 22): GradientDrawable {
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
             cornerRadius = dp(radiusDp).toFloat()
         }
     }
@@ -103,7 +125,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(24))
+            setPadding(dp(16), dp(18), dp(16), dp(24))
         }
 
         // Header
@@ -111,32 +133,42 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
         val title = TextView(this).apply {
             text = "Muse Multi"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#111827"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val addBtn = Button(this).apply {
-            text = "+ Akun"
-            setTextColor(Color.WHITE)
-            background = roundedBg("#4F46E5", 12)
+        accountCountSubtitle = TextView(this).apply {
+            text = "Online • ${accounts.size} akun"
+            textSize = 12f
+            setTextColor(Color.parseColor("#6B7280"))
+        }
+        titleCol.addView(title)
+        titleCol.addView(accountCountSubtitle)
+
+        val addBtn = TextView(this).apply {
+            text = "+"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#111827"))
+            background = roundedBg("#FFFFFF", 20, "#E5E7EB")
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             setOnClickListener { promptAddAccount() }
         }
-        header.addView(title)
+        header.addView(titleCol)
         header.addView(addBtn)
         container.addView(header)
 
-        // VPN Card
+        // VPN Bar
         val vpnCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg("#FFFFFF", 16)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14) }
+            setPadding(dp(4), dp(14), dp(4), dp(10))
         }
         vpnStatusText = TextView(this).apply {
             textSize = 14f
@@ -144,9 +176,11 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val vpnBtn = Button(this).apply {
-            text = "Pengaturan VPN"
+            text = "Sambungkan"
+            isAllCaps = false
             setTextColor(Color.WHITE)
-            background = roundedBg("#2563EB", 12)
+            background = roundedBg("#2563EB", 20)
+            setPadding(dp(18), dp(6), dp(18), dp(6))
             setOnClickListener {
                 try {
                     startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
@@ -159,19 +193,42 @@ class MainActivity : AppCompatActivity() {
         vpnCard.addView(vpnBtn)
         container.addView(vpnCard)
 
-        val sectionLabel = TextView(this).apply {
-            text = "DAFTAR AKUN"
+        // Filter Pills
+        filterBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(14))
+        }
+        container.addView(filterBar)
+
+        // Horizontal Swipeable Cards
+        val hScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        carouselContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        hScroll.addView(carouselContainer)
+        container.addView(hScroll)
+
+        // Grid Header
+        gridTitleText = TextView(this).apply {
+            text = "SEMUA KARTU (${accounts.size})"
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#6B7280"))
-            setPadding(dp(4), dp(18), 0, dp(8))
+            setPadding(dp(4), dp(16), 0, dp(10))
         }
-        container.addView(sectionLabel)
+        container.addView(gridTitleText)
 
-        homeListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        // 3-Column Grid
+        accountGrid = GridLayout(this).apply {
+            columnCount = 3
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
-        container.addView(homeListContainer)
+        container.addView(accountGrid)
 
         scroll.addView(container)
         return scroll
@@ -185,14 +242,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Monitor Akun"
+            text = "Monitor"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#111827"))
         }
         val subtitle = TextView(this).apply {
-            text = "Ketuk Cek untuk membuka akun dan melihat sisa tokennya."
-            textSize = 13f
+            text = "PERFORMA & KUOTA SEMUA AKUN"
+            textSize = 12f
             setTextColor(Color.parseColor("#6B7280"))
             setPadding(0, dp(4), 0, dp(16))
         }
@@ -223,7 +280,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val backHomeBtn = Button(this).apply {
-            text = "← Beranda"
+            text = "← Akun"
+            isAllCaps = false
             setTextColor(Color.WHITE)
             background = roundedBg("#4338CA", 10)
             setOnClickListener {
@@ -286,14 +344,14 @@ class MainActivity : AppCompatActivity() {
                         val cookies = CookieManager.getInstance().getCookie(url)
                         if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
                         setTitle(fileName)
-                        setDescription("Menyimpan ke Galeri / Unduhan...")
+                        setDescription("Menyimpan file...")
                         setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                         setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
                     }
                     val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                     dm.enqueue(request)
                     Toast.makeText(this@MainActivity, "Mengunduh $fileName...", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     Toast.makeText(this@MainActivity, "Gagal mengunduh file", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -305,6 +363,7 @@ class MainActivity : AppCompatActivity() {
     private fun buildBottomNav(): LinearLayout {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.WHITE)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             elevation = 8f
@@ -313,6 +372,7 @@ class MainActivity : AppCompatActivity() {
         fun navBtn(label: String, onClick: () -> Unit): Button {
             return Button(this).apply {
                 text = label
+                isAllCaps = false
                 setTextColor(Color.parseColor("#374151"))
                 setBackgroundColor(Color.TRANSPARENT)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -323,6 +383,15 @@ class MainActivity : AppCompatActivity() {
         bar.addView(navBtn("🏠 Akun") {
             activeAccount?.let { accountManager.saveCookiesForAccount(it.id) }
             showTab("home")
+        })
+        bar.addView(TextView(this).apply {
+            text = "+"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = roundedBg("#2563EB", 24)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            setOnClickListener { promptAddAccount() }
         })
         bar.addView(navBtn("📊 Monitor") {
             activeAccount?.let { accountManager.saveCookiesForAccount(it.id) }
@@ -341,58 +410,171 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshHomeList() {
+        accountCountSubtitle.text = "Online • ${accounts.size} akun"
         vpnStatusText.text = if (isVpnActive()) "● VPN: Terhubung" else "○ VPN: Terputus"
         vpnStatusText.setTextColor(
-            Color.parseColor(if (isVpnActive()) "#16A34A" else "#DC2626")
+            Color.parseColor(if (isVpnActive()) "#16A34A" else "#6B7280")
         )
 
-        homeListContainer.removeAllViews()
-        accounts.forEach { acc ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = roundedBg("#FFFFFF", 16)
-                setPadding(dp(16), dp(14), dp(14), dp(14))
+        // Filter Pills
+        filterBar.removeAllViews()
+        val filters = listOf(
+            "semua" to "Semua (${accounts.size})",
+            "aktif" to "Aktif (${accounts.size})"
+        )
+        filters.forEach { (key, label) ->
+            val selected = selectedFilter == key
+            val pill = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (selected) Color.WHITE else Color.parseColor("#374151"))
+                background = roundedBg(if (selected) "#111827" else "#E5E7EB", 20)
+                setPadding(dp(16), dp(8), dp(16), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(8) }
+                setOnClickListener {
+                    selectedFilter = key
+                    refreshHomeList()
+                }
+            }
+            filterBar.addView(pill)
+        }
+
+        // Swipeable Cards
+        carouselContainer.removeAllViews()
+        accounts.forEachIndexed { idx, acc ->
+            val colors = cardGradients[idx % cardGradients.size]
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = gradientBg(colors, 22)
+                setPadding(dp(18), dp(18), dp(18), dp(18))
+                layoutParams = LinearLayout.LayoutParams(dp(290), dp(170)).apply {
+                    rightMargin = dp(12)
+                }
                 setOnClickListener { openAccount(acc) }
+                setOnLongClickListener {
+                    showAccountOptions(acc)
+                    true
+                }
             }
 
-            val info = LinearLayout(this).apply {
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val avatar = TextView(this).apply {
+                text = acc.name.take(1).uppercase()
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(colors[0])
+                background = roundedBg("#FFFFFF", 22)
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            }
+            val nameCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            nameCol.addView(TextView(this).apply {
+                text = acc.name
+                textSize = 17f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            })
+            nameCol.addView(TextView(this).apply {
+                text = "muse.ai"
+                textSize = 12f
+                setTextColor(Color.parseColor("#E0E7FF"))
+            })
+            topRow.addView(avatar)
+            topRow.addView(nameCol)
+            card.addView(topRow)
+
+            // Spacer
+            card.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
+            })
+
+            // Bottom Row
+            val bottomRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.BOTTOM
+            }
+            val statusTv = TextView(this).apply {
+                text = acc.statusText
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val openBadge = TextView(this).apply {
+                text = "↗"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#111827"))
+                background = roundedBg("#FFFFFF", 20)
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            }
+            bottomRow.addView(statusTv)
+            bottomRow.addView(openBadge)
+            card.addView(bottomRow)
+
+            carouselContainer.addView(card)
+        }
+
+        // 3-Column Grid
+        gridTitleText.text = "SEMUA KARTU (${accounts.size})  •  Tekan lama untuk edit"
+        accountGrid.removeAllViews()
+        accounts.forEachIndexed { idx, acc ->
+            val colors = cardGradients[idx % cardGradients.size]
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundedBg("#FFFFFF", 16, "#E5E7EB")
+                setPadding(dp(10), dp(14), dp(10), dp(14))
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                }
+                setOnClickListener { openAccount(acc) }
+                setOnLongClickListener {
+                    showAccountOptions(acc)
+                    true
+                }
+            }
+            val badge = TextView(this).apply {
+                text = acc.name.take(1).uppercase()
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = gradientBg(colors, 20)
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             }
             val nameTv = TextView(this).apply {
                 text = acc.name
-                textSize = 16f
+                textSize = 13f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#111827"))
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setPadding(0, dp(8), 0, dp(2))
             }
             val subTv = TextView(this).apply {
-                text = "Ketuk untuk buka Muse AI"
-                textSize = 12f
+                text = "Buka"
+                textSize = 11f
                 setTextColor(Color.parseColor("#6B7280"))
+                gravity = Gravity.CENTER
             }
-            info.addView(nameTv)
-            info.addView(subTv)
-
-            val editBtn = Button(this).apply {
-                text = "✎"
-                setBackgroundColor(Color.TRANSPARENT)
-                setOnClickListener { promptRenameAccount(acc) }
-            }
-            val delBtn = Button(this).apply {
-                text = "×"
-                setTextColor(Color.parseColor("#DC2626"))
-                setBackgroundColor(Color.TRANSPARENT)
-                setOnClickListener { confirmDeleteAccount(acc) }
-            }
-
-            card.addView(info)
-            card.addView(editBtn)
-            card.addView(delBtn)
-            homeListContainer.addView(card)
+            item.addView(badge)
+            item.addView(nameTv)
+            item.addView(subTv)
+            accountGrid.addView(item)
         }
     }
 
@@ -413,26 +595,25 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val nameTv = TextView(this).apply {
+            info.addView(TextView(this).apply {
                 text = acc.name
                 textSize = 16f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#111827"))
-            }
-            val statusTv = TextView(this).apply {
+            })
+            info.addView(TextView(this).apply {
                 text = acc.statusText
                 textSize = 12f
                 setTextColor(Color.parseColor("#6B7280"))
-            }
-            info.addView(nameTv)
-            info.addView(statusTv)
+            })
 
             val checkBtn = Button(this).apply {
                 text = "Cek"
+                isAllCaps = false
                 setTextColor(Color.WHITE)
-                background = roundedBg("#4F46E5", 10)
+                background = roundedBg("#4F46E5", 12)
                 setOnClickListener {
-                    acc.statusText = "Terakhir dibuka baru saja"
+                    acc.statusText = "Terakhir dicek baru saja"
                     accountManager.saveAccounts(accounts)
                     openAccount(acc)
                 }
@@ -444,15 +625,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAccountOptions(acc: MuseAccount) {
+        val options = arrayOf("Ganti Nama Akun", "Hapus Akun")
+        AlertDialog.Builder(this)
+            .setTitle(acc.name)
+            .setItems(options) { _, which ->
+                if (which == 0) promptRenameAccount(acc) else confirmDeleteAccount(acc)
+            }
+            .show()
+    }
+
     private fun openAccount(acc: MuseAccount) {
         activeAccount?.let { accountManager.saveCookiesForAccount(it.id) }
         activeAccount = acc
         webTitleText.text = acc.name
         showTab("web")
         accountManager.restoreCookiesForAccount(acc.id, museUrl) {
-            runOnUiThread {
-                webView.loadUrl(museUrl)
-            }
+            runOnUiThread { webView.loadUrl(museUrl) }
         }
     }
 
